@@ -1,0 +1,55 @@
+# Dependecias
+node_modules/
+.pnp
+.pnp.js
+
+# Build
+/dist
+/build
+*.tsbuildinfo
+
+# Testes
+/coverage
+/test-results
+/playwright-report
+test-results.xml
+
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Ambiente
+.env
+.env.local
+.env.*.local
+!.env.example
+/.local-mail/
+
+# Certificados e chaves TLS locais
+/certs/
+
+# Coverage do GitLab
+/coverage-*.json
+
+# Editores
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+.history/
+
+# Sistema
+.DS_Store
+Thumbs.db
+
+# Storage local (STORAGE_LOCAL_DIR)
+/tmp
+
+# Generated documentation (AsyncAPI)
+# Regenerate with: npx @asyncapi/generator asyncapi.yaml @asyncapi/html-template -o docs/asyncapi/
+/docs/asyncapi/

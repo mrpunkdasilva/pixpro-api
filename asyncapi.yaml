@@ -1,0 +1,216 @@
+asyncapi: '2.6.0'
+id: 'urn:pixpro:api:websocket:v1'
+info:
+  title: PixPro API - WebSocket Hub
+  version: 1.0.0
+  description: Real-time communication hub for the PixPro image processing platform using WebSocket protocol
+  contact:
+    name: PixPro Team
+    url: https://pixpro.local
+    email: support@pixpro.local
+  license:
+    name: MIT
+
+servers:
+  production:
+    url: wss://api.pixpro.local/ws
+    protocol: wss
+    description: Production WebSocket server with TLS encryption
+    variables:
+      port:
+        default: '443'
+    security:
+      - jwtAuth: []
+
+  development:
+    url: ws://localhost:3001/ws
+    protocol: ws
+    description: Local development WebSocket server
+    variables:
+      port:
+        default: '3001'
+    security:
+      - jwtAuth: []
+
+defaultContentType: application/json
+
+channels:
+  heartbeat:
+    description: Health check channel for connection monitoring
+    publish:
+      description: Client sends heartbeat ping to keep connection alive
+      operationId: publishHeartbeat
+      message:
+        $ref: '#/components/messages/PingMessage'
+
+    subscribe:
+      description: Server sends heartbeat pong response
+      operationId: subscribeHeartbeat
+      message:
+        $ref: '#/components/messages/PongMessage'
+
+  echo:
+    description: Echo channel for testing bidirectional communication
+    publish:
+      description: Client sends data to be echoed back
+      operationId: publishEcho
+      message:
+        $ref: '#/components/messages/EchoRequestMessage'
+
+    subscribe:
+      description: Server echoes back the received data
+      operationId: subscribeEcho
+      message:
+        $ref: '#/components/messages/EchoResponseMessage'
+
+components:
+  securitySchemes:
+    jwtAuth:
+      type: httpApiKey
+      description: JWT token passed via sec-websocket-protocol header
+      in: header
+      name: sec-websocket-protocol
+      x-token-format: JWT
+
+  messages:
+    PingMessage:
+      messageId: msg_ping_v1
+      name: Ping
+      title: Client Heartbeat Ping
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/PingPayload'
+      examples:
+        - payload:
+            type: ping
+
+    PongMessage:
+      messageId: msg_pong_v1
+      name: Pong
+      title: Server Heartbeat Response
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/PongPayload'
+      examples:
+        - payload:
+            type: pong
+
+    EchoRequestMessage:
+      messageId: msg_echo_request_v1
+      name: EchoRequest
+      title: Client Echo Request
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/EchoRequestPayload'
+      examples:
+        - payload:
+            type: echo
+            data: 'Hello PixPro'
+
+    EchoResponseMessage:
+      messageId: msg_echo_response_v1
+      name: EchoResponse
+      title: Server Echo Response
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/EchoResponsePayload'
+      examples:
+        - payload:
+            type: echo
+            data: 'Hello PixPro'
+
+    ErrorMessage:
+      messageId: msg_error_v1
+      name: Error
+      title: Error Response
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ErrorPayload'
+      examples:
+        - payload:
+            type: error
+            error: 'invalid_json'
+
+  schemas:
+    MessageEnvelope:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          enum:
+            - ping
+            - pong
+            - echo
+            - error
+          description: Message type discriminator
+
+    PingPayload:
+      allOf:
+        - $ref: '#/components/schemas/MessageEnvelope'
+        - type: object
+          properties:
+            type:
+              const: ping
+
+    PongPayload:
+      allOf:
+        - $ref: '#/components/schemas/MessageEnvelope'
+        - type: object
+          properties:
+            type:
+              const: pong
+
+    EchoRequestPayload:
+      allOf:
+        - $ref: '#/components/schemas/MessageEnvelope'
+        - type: object
+          required:
+            - data
+          properties:
+            type:
+              const: echo
+            data:
+              type: string
+              maxLength: 10000
+              description: Data to be echoed back (max 10KB)
+
+    EchoResponsePayload:
+      allOf:
+        - $ref: '#/components/schemas/MessageEnvelope'
+        - type: object
+          required:
+            - data
+          properties:
+            type:
+              const: echo
+            data:
+              type: string
+              maxLength: 10000
+              description: Echoed data from server
+
+    ErrorPayload:
+      allOf:
+        - $ref: '#/components/schemas/MessageEnvelope'
+        - type: object
+          required:
+            - error
+          properties:
+            type:
+              const: error
+            error:
+              type: string
+              enum:
+                - invalid_json
+                - invalid_envelope
+                - invalid_echo_data
+                - echo_data_too_large
+                - unknown_message_type
+              description: Error code describing what went wrong
+
+tags:
+  - name: Heartbeat
+    description: Connection health monitoring
+  - name: Echo
+    description: Bidirectional communication testing

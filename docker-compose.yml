@@ -1,0 +1,203 @@
+services:
+  # Banco principal usado para gravações e dados transacionais da API.
+  mongodb:
+    image: mongo:7
+    container_name: pixpro-mongodb
+    restart: unless-stopped
+    ports:
+      - '27019:27017'
+    volumes:
+      - mongodb_data:/data/db
+    environment:
+      MONGO_INITDB_DATABASE: pixpro
+    healthcheck:
+      test: ['CMD', 'mongosh', '--eval', "db.adminCommand('ping')", '--quiet']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # Banco separado para consultas/projeções de leitura de usuários (CQRS).
+  mongodb-read:
+    image: mongo:7
+    container_name: pixpro-mongodb-read
+    restart: unless-stopped
+    ports:
+      - '27020:27017'
+    volumes:
+      - mongodb_read_data:/data/db
+    healthcheck:
+      test: ['CMD', 'mongosh', '--eval', "db.adminCommand('ping')", '--quiet']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # Armazena dados temporários como limites de requisição e cache.
+  redis:
+    image: redis:7-alpine
+    container_name: pixpro-redis
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+    command: redis-server --save 20 1 --loglevel warning
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # Broker local de eventos; a API publica trabalhos e o worker os consome.
+  kafka:
+    image: apache/kafka:3.9.1
+    container_name: pixpro-kafka
+    restart: unless-stopped
+    ports:
+      - '9092:9092'
+      - '9094:9094'
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    environment:
+      CLUSTER_ID: 'MkU3OEVBNTcwNTJENDM2Qk'
+      KAFKA_NODE_ID: '1'
+      KAFKA_PROCESS_ROLES: 'broker,controller'
+      KAFKA_CONTROLLER_QUORUM_VOTERS: '1@kafka:9093'
+      KAFKA_LISTENERS: 'PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094'
+      KAFKA_ADVERTISED_LISTENERS: 'PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: 'CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT'
+      KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER'
+      KAFKA_INTER_BROKER_LISTENER_NAME: 'PLAINTEXT'
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1'
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: '1'
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: '1'
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          '/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1',
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # Interface web para inspecionar clusters, tópicos e mensagens do Kafka.
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: pixpro-kafka-ui
+    restart: unless-stopped
+    ports:
+      - '8081:8080'
+    environment:
+      KAFKA_CLUSTERS_0_NAME: pixpro
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  inference:
+    build: ./inference
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:8090:8090'
+    healthcheck:
+      test: ['CMD', 'python', '-c', "from urllib.request import urlopen; urlopen('http://127.0.0.1:8090/health', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+
+  # Serviço HTTPS/WSS: aguarda as dependências locais passarem no healthcheck.
+  api:
+    build: .
+    container_name: pixpro-api
+    restart: unless-stopped
+    user: '${HOST_UID:-1000}:${HOST_GID:-1000}'
+    ports:
+      - '3000:3000'
+    environment:
+      NODE_ENV: ${PIXPRO_CONTAINER_NODE_ENV:-development}
+      LOG_PRETTY: 'false'
+      PORT: 3000
+      TLS_CERT_PATH: /run/secrets/api_certificate
+      TLS_KEY_PATH: /run/secrets/api_private_key
+      MONGODB_URI: mongodb://mongodb:27017/pixpro
+      MONGODB_READ_URI: mongodb://mongodb-read:27017/pixpro_read
+      REDIS_HOST: redis
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_GROUP_ID: pixpro-compose-processing
+      KAFKA_PROCESSING_TOPIC: pixpro.compose.processing.events
+      KAFKA_DLQ_TOPIC: pixpro.compose.processing.dlq
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:-local}
+      STORAGE_LOCAL_DIR: /app/tmp/storage
+      CLOUDINARY_CLOUD_NAME:
+      CLOUDINARY_API_KEY:
+      CLOUDINARY_API_SECRET:
+      UV_THREADPOOL_SIZE: 64
+      AI_PROVIDER_URL: '${PIXPRO_CONTAINER_AI_PROVIDER_URL:-http://inference:8090/detect}'
+      AI_MODEL_CATALOGUE: '${PIXPRO_CONTAINER_AI_MODEL_CATALOGUE:-[{"id":"mdl_84f2","name":"SSDLite MobileNetV3","provider":"Torchvision local","description":"Detecção de objetos em CPU com pesos COCO.","operation":"detect-objects","endpoint":"http://inference:8090/detect"},{"id":"mdl_6be1","name":"U²-Net Lite","provider":"rembg local","description":"Remoção de fundo em CPU.","operation":"remove-background","endpoint":"http://inference:8090/remove-background"},{"id":"mdl_3df7","name":"Real-ESRGAN x2plus","provider":"PyTorch local","description":"Super-resolução em CPU com ampliação de 2× e nitidez reforçada.","operation":"upscale","endpoint":"http://inference:8090/upscale"}]}'
+      JWT_SECRET: ${JWT_SECRET:-change-me-to-a-long-random-secret}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-change-me-to-another-long-random-secret}
+      ADMIN_EMAIL:
+      ADMIN_PASSWORD:
+    secrets:
+      - api_certificate
+      - api_private_key
+    volumes:
+      - ./tmp/storage:/app/tmp/storage
+    depends_on:
+      inference:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      mongodb-read:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    # Readiness: unhealthy quando MongoDB, Redis ou Kafka ficam indisponíveis.
+    # O Node já existe na imagem e permite sondar HTTPS com o certificado local autoassinado.
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "require('https').get('https://localhost:3000/health/ready',{rejectUnauthorized:false},res=>{res.resume();process.exitCode=res.statusCode===200?0:1}).on('error',()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
+  web:
+    build:
+      context: ../web
+      args:
+        BUILD_CONFIGURATION: development
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:4200:8080'
+    environment:
+      API_UPSTREAM: https://api:3000
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  mongodb_data:
+  mongodb_read_data:
+  redis_data:
+  kafka_data:
+
+secrets:
+  api_certificate:
+    file: ./certs/cert.pem
+  api_private_key:
+    file: ./certs/key.pem

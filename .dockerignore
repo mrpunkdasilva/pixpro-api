@@ -1,0 +1,14 @@
+node_modules
+dist
+coverage
+tmp
+.git
+.gitignore
+.env
+.env.local
+.local-mail
+certs
+Dockerfile
+docker-compose.yml
+Makefile
+README.md

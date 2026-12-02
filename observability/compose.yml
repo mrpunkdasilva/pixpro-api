@@ -1,0 +1,16 @@
+services:
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports:
+      - '127.0.0.1:9090:9090'
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./local/admin.jwt:/run/credentials/admin.jwt:ro
+      - ./local/api-ca.pem:/run/credentials/api-ca.pem:ro
+  logstash:
+    image: docker.elastic.co/logstash/logstash:9.0.0
+    environment:
+      LS_JAVA_OPTS: '-Xms256m -Xmx256m'
+    volumes:
+      - ./logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+      - ./local/api.ndjson:/var/log/pixpro/api.ndjson:ro

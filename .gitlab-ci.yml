@@ -1,0 +1,152 @@
+stages:
+  - notify
+  - lint
+  - test
+  - build
+  - deploy-staging
+  - deploy-production
+
+variables:
+  npm_config_cache: '$CI_PROJECT_DIR/.npm'
+
+default:
+  cache:
+    key: '$CI_JOB_NAME-$CI_COMMIT_REF_SLUG'
+    paths:
+      - .npm/
+
+# Publica (ou atualiza) um comentário com GIF de gato em cada merge request.
+# Requer a variável mascarada GITLAB_BOT_TOKEN com escopo `api`.
+notify:mr-cat-gif:
+  stage: notify
+  image: node:20-alpine
+  needs: []
+  interruptible: true
+  allow_failure: true
+  cache: {}
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - node scripts/mr-cat-gif.mjs
+
+lint:
+  stage: lint
+  image: node:20-alpine
+  script:
+    - npm ci --prefer-offline
+    - npm run lint
+    - npm run typecheck
+
+asyncapi:validate:
+  stage: lint
+  image: node:20-alpine
+  script:
+    - npm install -g @asyncapi/cli
+    - asyncapi validate asyncapi.yaml
+  allow_failure: false
+
+test:unit:
+  stage: test
+  image: node:20-alpine
+  timeout: 15m
+  script:
+    - npm ci --prefer-offline
+    - npm run test -- --testPathIgnorePatterns=integration --maxWorkers=1 --forceExit
+  artifacts:
+    when: always
+    reports:
+      junit: test-results.xml
+
+# Roda as suítes com MongoDB de escrita/leitura, Redis e Kafka reais.
+# É aqui que o threshold de cobertura (80%) é medido.
+test:integration:
+  stage: test
+  image: node:20-alpine
+  timeout: 20m
+  services:
+    - name: mongo:7
+      alias: mongo
+    - name: mongo:7
+      alias: mongo-read
+    - name: redis:7-alpine
+      alias: redis
+    - name: apache/kafka:3.9.1
+      alias: kafka
+  variables:
+    FF_NETWORK_PER_BUILD: 'true'
+    MONGODB_URI: 'mongodb://mongo:27017/pixpro_cqrs_test'
+    MONGODB_READ_URI: 'mongodb://mongo-read:27017/pixpro_read_cqrs_test'
+    REDIS_HOST: 'redis'
+    REDIS_PORT: '6379'
+    CQRS_INTEGRATION: 'true'
+    HEALTH_INTEGRATION: 'true'
+    KAFKA_BROKERS: 'kafka:9092'
+    CLUSTER_ID: 'MkU3OEVBNTcwNTJENDM2Qk'
+    KAFKA_NODE_ID: '1'
+    KAFKA_PROCESS_ROLES: 'broker,controller'
+    # Broker e controller compartilham o container; não depender do alias do runner.
+    KAFKA_CONTROLLER_QUORUM_VOTERS: '1@localhost:9093'
+    KAFKA_LISTENERS: 'PLAINTEXT://:9092,CONTROLLER://:9093'
+    KAFKA_ADVERTISED_LISTENERS: 'PLAINTEXT://kafka:9092'
+    KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: 'CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT'
+    KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER'
+    KAFKA_INTER_BROKER_LISTENER_NAME: 'PLAINTEXT'
+    KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1'
+    KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: '1'
+    KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: '1'
+    KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
+  script:
+    - npm ci --prefer-offline
+    - npm run test -- --maxWorkers=1 --coverage --forceExit
+  coverage: '/Lines\s*:\s*(\d+\.?\d*)%/'
+  artifacts:
+    when: always
+    reports:
+      junit: test-results.xml
+    paths:
+      - coverage/
+
+build:
+  stage: build
+  image: docker:24
+  services:
+    - docker:24-dind
+  before_script:
+    - echo "$CI_JOB_TOKEN" | docker login -u gitlab-ci-token --password-stdin "$CI_REGISTRY"
+  script:
+    - docker build -t $CI_REGISTRY_IMAGE/api:$CI_COMMIT_SHA .
+    - docker push $CI_REGISTRY_IMAGE/api:$CI_COMMIT_SHA
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "main" ]; then
+        docker tag $CI_REGISTRY_IMAGE/api:$CI_COMMIT_SHA $CI_REGISTRY_IMAGE/api:latest
+        docker push $CI_REGISTRY_IMAGE/api:latest
+      fi
+  only:
+    - develop
+    - main
+    - tags
+
+deploy:staging:
+  stage: deploy-staging
+  image: bitnami/kubectl:latest
+  environment:
+    name: staging
+    url: https://staging-api.pixpro.app
+  script:
+    - kubectl set image deployment/api api=$CI_REGISTRY_IMAGE/api:$CI_COMMIT_SHA -n pixpro-staging
+    - kubectl rollout status deployment/api -n pixpro-staging --timeout=300s
+  only:
+    - develop
+
+deploy:production:
+  stage: deploy-production
+  image: bitnami/kubectl:latest
+  environment:
+    name: production
+    url: https://api.pixpro.app
+  script:
+    - kubectl set image deployment/api api=$CI_REGISTRY_IMAGE/api:$CI_COMMIT_SHA -n pixpro-prod
+    - kubectl rollout status deployment/api -n pixpro-prod --timeout=300s
+  only:
+    - tags
+  when: manual
